@@ -5,8 +5,8 @@ Uso:
   python3 -I enrich.py INFORME.md [...]                 # reescribe en el sitio
   python3 -I enrich.py --out-dir DIR INFORME.md [...]   # escribe copias ampliadas en DIR
 
-Trabaja solo sobre el markdown que genera analyze.py (y sobre un RESUMEN-*.md consolidado
-de varias cuentas, si el usuario tiene uno; este skill no lo genera):
+Trabaja solo sobre el markdown que genera analyze.py (y sobre el RESUMEN-*.md consolidado
+de varias cuentas que genera summarize.py):
 no llama a AWS ni necesita los datos crudos. Para cada tipo de hallazgo presente añade
 qué significa, por qué es un riesgo, qué hacer, cómo verificarlo (comandos de solo
 lectura) y referencias. Los comandos de remediación son ejemplos para el dueño de la
@@ -631,6 +631,14 @@ def enrich_account(md, tsv=None):
 
 
 def enrich_summary(md, account_files):
+    # Solo el informe más reciente de cada cuenta (la carpeta puede tener corridas anteriores).
+    latest = {}
+    for f in account_files:
+        m = re.search(r"aws-security-audit-(\d{12})-(\d{8}-\d{6})\.md$", os.path.basename(f))
+        key, stamp = (m.group(1), m.group(2)) if m else (f, "")
+        if key not in latest or stamp > latest[key][0]:
+            latest[key] = (stamp, f)
+    account_files = sorted(v[1] for v in latest.values())
     stats = {}
     denied = {}
     for f in account_files:

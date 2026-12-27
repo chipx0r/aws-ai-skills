@@ -49,6 +49,9 @@ Never reuse another skill's container (e.g. `awsincident-*`) or mount dir.
 | `scripts/collect.sh` | inside container | All AWS calls (read-only). Writes `raw/**.json`, `coverage.tsv` (check, region, status, detail) and `meta.json`. Regions in parallel. |
 | `scripts/analyze.py` | inside container | Offline. Normalizes, de-duplicates and scores → `findings.json` + `report.md` (Spanish). No AWS calls. |
 | `scripts/enrich.py` | inside container | Offline. Writes an **extended copy** of `report.md`: a prioritized action plan, and per finding type what it means, why it is a risk, what to do, a read-only check, an example fix and FSBP/CIS references; plus how to close each coverage gap. `report.md` is not modified. No AWS calls. |
+| `scripts/summarize.py` | Linux host (`python3 -I`, stdlib only), or a throwaway container on Windows | Offline. Consolidated `RESUMEN-*.md` of several accounts from the reports saved in one folder: findings by severity and account, most repeated High findings, coverage per check. No AWS calls. |
+| `scripts/run_audit.sh` | Linux host (bash) | Batch: calls `run.sh` once per account of a credentials file, in parallel, then `summarize.py`. See "Several accounts in one batch". |
+| `scripts/run_audit.ps1` | Windows host (PowerShell) | Same batch for Windows: calls `run.ps1` once per account, then runs `summarize.py` in a throwaway container. |
 | `scripts/run.ps1` | Windows host (PowerShell) | Steps 1–3 in one command, same flow as `run.sh`. See "Windows script". |
 | `scripts/run.sh` | Linux host (bash) | Steps 1–3 in one command: connect → collect → analyze → save the report → delete the raw data. See "Linux / bash". |
 
@@ -231,6 +234,61 @@ it does:
 `--out-dir` is required: there is no default report folder. The tunables
 `AUDIT_PARALLEL`, `SH_MAX` and `S3_MAX` are read from the environment. The
 host needs `python3` only with `--csv` or `--credentials-file`.
+
+## Several accounts in one batch — `scripts/run_audit.sh` / `run_audit.ps1`
+
+Use it only when the user asks to audit several accounts at once and has
+one credentials file with a section per account. It keeps the
+one-account-per-run rule: `run.sh` (or `run.ps1`) is called once per
+account, so each account gets its own container, data folder, report and
+log, and a failure in one account does not stop the others.
+
+Windows (PowerShell 5.1 and 7), same behavior and the same rules as the
+bash version below:
+
+```powershell
+$Skill = "$env:USERPROFILE\.claude\skills\aws-security-audit"   # adjust if installed elsewhere
+& "$Skill\scripts\run_audit.ps1" -CredentialsFile "<credentials file>" `
+  -OutDir "<report folder the user chose>" -Jobs 4
+# -Only "ID,ID"   audit only these accounts (e.g. to repeat the ones that failed)
+# -NoSummary      skip the consolidated summary
+# -Categories "native fallback" and -KeepRaw are passed to every account
+if ($LASTEXITCODE -ne 0) { "at least one account failed: see the list above" }
+```
+
+It needs no Python on the host: the summary runs in a throwaway
+`amazon/aws-cli` container with no network and no credentials, where only
+the report folder is writable. It starts one child PowerShell per account.
+
+Linux (bash):
+
+```bash
+SKILL="$HOME/.claude/skills/aws-security-audit"   # adjust if installed elsewhere
+bash "$SKILL/scripts/run_audit.sh" --credentials-file ~/.aws-audit/credentials \
+  --out-dir "<report folder the user chose>" --jobs 4
+# --only ID,ID   audit only these accounts (e.g. to repeat the ones that failed)
+# --no-summary   skip the consolidated summary
+```
+
+- Section names must be `[<12-digit account id>]` or `[<id>_<suffix>]`;
+  other sections are ignored with a warning. The script reads only the
+  section **names**; never open or print the file yourself.
+- `--account`, `--profile`, `--region` and the other key options are
+  refused: they come from each section (`region` key, else `us-east-1`).
+- Run it in the background: it takes as long as the slowest account.
+  Per-account logs go to `<out-dir>/logs/<timestamp>/<account>.log`. Exit
+  code 1 means at least one account failed; the output lists them and the
+  `--only` list to repeat them.
+- At the end it runs `summarize.py` over `<out-dir>` and writes
+  `RESUMEN-aws-security-audit-<timestamp>.md`, plus an extended copy in
+  `<out-dir>/ampliados/` with recommendations at organization level. The
+  summary uses the **latest report of every account found in the folder**,
+  including accounts from earlier runs: use one folder per client.
+- The bash version needs `python3` on the host; the PowerShell version
+  does not.
+
+To build the summary alone on Linux, over reports that already exist:
+`python3 -I "$SKILL/scripts/summarize.py" "<report folder>"`.
 
 ## Re-running periodically
 
