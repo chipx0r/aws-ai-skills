@@ -147,7 +147,9 @@ $CaseDir = "$CasesRoot\$CaseId"          # host path
 $C = "/cases/$CaseId"                    # same folder inside the container
 New-Item -ItemType Directory $CaseDir -Force | Out-Null
 $DataMountPoints = @(@{ Host = $CasesRoot; Container = "/cases" })
-# ...run aws-cli-connect Step 1 verbatim. Then write $CaseDir\case.json (UTF-8).
+# ...run aws-cli-connect Step 1 verbatim, or its scripts\connect.ps1 with
+# -Container/-Region/-ExpectedAccount, the key parameters and -Mount "${CasesRoot}:/cases".
+# Then write $CaseDir\case.json (UTF-8).
 $Skill = "$env:USERPROFILE\.claude\skills\aws-security-incident"   # adjust if the skill is installed elsewhere
 docker exec $ContainerName mkdir -p /opt/ir
 docker cp "$Skill\scripts\ir_collect.py" "${ContainerName}:/opt/ir/"
@@ -348,6 +350,57 @@ building on `analysis/report.md`. Sections:
 Give the user a short chat summary (no raw log lines). The case folder (raw
 evidence, `manifest.sha256`, `commands.log`) is kept; tell the user where it
 is and that it contains sensitive data.
+
+## Linux / bash
+
+On a Linux host the steps, rules and files are the same; only the shell
+changes. The container comes from `aws-cli-connect`'s `scripts/connect.sh`:
+
+```bash
+ACCOUNT="<12-digit>"; CASE_ID="<INC-...>"; REGION="<region>"
+CONTAINER="awsincident-$ACCOUNT"
+CASES_ROOT="$HOME/aws-incident-cases/$ACCOUNT"
+CASE_DIR="$CASES_ROOT/$CASE_ID"          # host path
+C="/cases/$CASE_ID"                      # same folder inside the container
+SKILL="$HOME/.claude/skills/aws-security-incident"   # adjust if installed elsewhere
+mkdir -p "$CASE_DIR"; chmod 700 "$HOME/aws-incident-cases" "$CASES_ROOT"
+bash "$HOME/.claude/skills/aws-cli-connect/scripts/connect.sh" \
+  --container "$CONTAINER" --region "$REGION" --expected-account "$ACCOUNT" \
+  --key-id-env <VAR_WITH_KEY_ID> --secret-env <VAR_WITH_SECRET> \
+  --mount "$CASES_ROOT:/cases" --packages python3
+# Then write "$CASE_DIR/case.json" (UTF-8).
+docker exec "$CONTAINER" mkdir -p /opt/ir
+docker cp "$SKILL/scripts/ir_collect.py" "$CONTAINER:/opt/ir/"
+docker cp "$SKILL/scripts/ir_analyze.py" "$CONTAINER:/opt/ir/"
+docker exec "$CONTAINER" sh -c "sed -i 's/\r\$//' /opt/ir/*.py"
+```
+
+The evidence folder is persistent: never under `/tmp` or `~/.cache`, and
+never deleted by this skill. Steps 2–4 are the same commands in bash:
+
+```bash
+docker exec "$CONTAINER" python3 /opt/ir/ir_collect.py "$C" scope      # Step 2
+docker exec "$CONTAINER" python3 /opt/ir/ir_collect.py "$C" evidence   # Step 3
+docker exec "$CONTAINER" python3 /opt/ir/ir_analyze.py "$C"            # Step 4
+docker exec "$CONTAINER" python3 /opt/ir/ir_collect.py "$C" pivot      # after confirming IOCs
+docker exec "$CONTAINER" chown -R "$(id -u):$(id -g)" "$C"             # after EVERY phase
+```
+
+The container writes into the bind mount as root, so run the `chown` after
+every phase; otherwise the host user can't edit `case.json` or read the
+evidence. `chown` changes no file content, so `manifest.sha256` stays valid.
+
+Cross-account merge (throwaway container, no credentials, cases read-only):
+
+```bash
+ROOT="$HOME/aws-incident-cases"; A="<account A>"; B="<account B>"
+mkdir -p "$ROOT/_cross/$CASE_ID"
+docker run --rm --entrypoint sh \
+  -v "$SKILL:/skill:ro" -v "$ROOT/$A/$CASE_ID:/in/A:ro" -v "$ROOT/$B/$CASE_ID:/in/B:ro" \
+  -v "$ROOT/_cross/$CASE_ID:/out" amazon/aws-cli -c \
+  "python3 /skill/scripts/ir_merge.py /out /in/A /in/B && chown -R $(id -u):$(id -g) /out"
+# N accounts: add one -v "$ROOT/<X>/$CASE_ID:/in/X:ro" per case and list /in/X at the end.
+```
 
 ## Limits to state explicitly in the report
 
