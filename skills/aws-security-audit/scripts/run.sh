@@ -7,7 +7,8 @@
 #           --credentials-file FILE [--profile NAME]) \
 #          [--region us-east-1] [--categories "native fallback"] [--keep-raw]
 #
-#   --out-dir   where the report (+ coverage.tsv) is saved. Required.
+#   --out-dir   where the report (+ coverage.tsv) is saved. Required. The
+#               extended copy made by enrich.py goes to <out-dir>/ampliados/.
 #   --credentials-file  INI file with one section per account (e.g.
 #               ~/.aws-audit/credentials, mode 600). --profile defaults to the
 #               section named <account id>. If --region is not given, the
@@ -39,7 +40,7 @@ while [ $# -gt 0 ]; do
     --categories) CATEGORIES="$2"; shift 2 ;;
     --out-dir)    OUT_DIR="$2"; shift 2 ;;
     --keep-raw)   KEEP_RAW=1; shift ;;
-    -h|--help)    sed -n 2,22p "$0"; exit 0 ;;
+    -h|--help)    sed -n 2,23p "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -73,12 +74,16 @@ RUN="run-$(date +%Y%m%d-%H%M%S)"
 docker exec "$CONTAINER" mkdir -p /opt/awsaudit
 docker cp "$HERE/collect.sh" "$CONTAINER:/opt/awsaudit/collect.sh" >/dev/null
 docker cp "$HERE/analyze.py" "$CONTAINER:/opt/awsaudit/analyze.py" >/dev/null
+docker cp "$HERE/enrich.py" "$CONTAINER:/opt/awsaudit/enrich.py" >/dev/null
 docker exec "$CONTAINER" sh -c "sed -i 's/\r\$//' /opt/awsaudit/*"   # in case the checkout has CRLF
 echo "[collect] $RUN — touches every enabled region, typically 3–10 min"
 # shellcheck disable=SC2086
 docker exec -e AUDIT_PARALLEL="${AUDIT_PARALLEL:-4}" -e SH_MAX="${SH_MAX:-2000}" -e S3_MAX="${S3_MAX:-300}" \
   "$CONTAINER" bash /opt/awsaudit/collect.sh "/data/$RUN" "$REGION" $CATEGORIES
 docker exec "$CONTAINER" python3 /opt/awsaudit/analyze.py "/data/$RUN"
+# Extended copy (explanation + recommendations per finding); report.md is not touched
+docker exec "$CONTAINER" python3 /opt/awsaudit/enrich.py --out-dir "/data/$RUN/ampliado" "/data/$RUN/report.md" >/dev/null \
+  || echo "aws-security-audit: WARN: enrich.py failed; the plain report is still saved" >&2
 # the bind mount is written as root: give the run back to the host user
 docker exec "$CONTAINER" chown -R "$(id -u):$(id -g)" "/data/$RUN"
 
@@ -87,6 +92,11 @@ mkdir -p "$OUT_DIR"
 DEST="$OUT_DIR/aws-security-audit-$ACCOUNT-$(date +%Y%m%d-%H%M%S).md"
 cp "$DATA_HOST/$RUN/report.md" "$DEST"
 cp "$DATA_HOST/$RUN/coverage.tsv" "${DEST%.md}.coverage.tsv"
+if [ -f "$DATA_HOST/$RUN/ampliado/report.md" ]; then
+  mkdir -p "$OUT_DIR/ampliados"
+  cp "$DATA_HOST/$RUN/ampliado/report.md" "$OUT_DIR/ampliados/$(basename "$DEST")"
+  echo "[done] extended report: $OUT_DIR/ampliados/$(basename "$DEST")"
+fi
 if [ "$KEEP_RAW" -eq 0 ]; then
   rm -rf "${DATA_HOST:?}/$RUN"
   echo "[done] raw data deleted (use --keep-raw to keep it)"

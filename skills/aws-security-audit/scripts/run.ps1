@@ -15,7 +15,8 @@ S3_MAX (300).
 .PARAMETER Account
 12-digit AWS account id.
 .PARAMETER OutDir
-Folder where the report (and its coverage.tsv) is saved. Required.
+Folder where the report (and its coverage.tsv) is saved. Required. The
+extended copy made by enrich.py goes to <OutDir>\ampliados\.
 .PARAMETER KeyIdEnv
 NAME of the environment variable that holds the Access Key ID.
 .PARAMETER SecretEnv
@@ -107,6 +108,7 @@ docker cp (Join-Path $Here 'collect.sh') "${Container}:/opt/awsaudit/collect.sh"
 if ($LASTEXITCODE -ne 0) { Die "could not copy collect.sh into $Container" }
 docker cp (Join-Path $Here 'analyze.py') "${Container}:/opt/awsaudit/analyze.py" | Out-Null
 if ($LASTEXITCODE -ne 0) { Die "could not copy analyze.py into $Container" }
+docker cp (Join-Path $Here 'enrich.py') "${Container}:/opt/awsaudit/enrich.py" | Out-Null
 docker exec $Container sh -c "sed -i 's/\r$//' /opt/awsaudit/*"   # CRLF from a Windows checkout
 
 $parallel = if ($env:AUDIT_PARALLEL) { $env:AUDIT_PARALLEL } else { '4' }
@@ -118,6 +120,11 @@ docker exec -e "AUDIT_PARALLEL=$parallel" -e "SH_MAX=$shMax" -e "S3_MAX=$s3Max" 
 if ($LASTEXITCODE -ne 0) { Die "collect.sh failed (exit $LASTEXITCODE)" }
 docker exec $Container python3 /opt/awsaudit/analyze.py "/data/$Run"
 if ($LASTEXITCODE -ne 0) { Die "analyze.py failed (exit $LASTEXITCODE)" }
+# Extended copy (explanation + recommendations per finding); report.md is not touched
+docker exec $Container python3 /opt/awsaudit/enrich.py --out-dir "/data/$Run/ampliado" "/data/$Run/report.md" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine("aws-security-audit: WARN: enrich.py failed; the plain report is still saved")
+}
 
 # Step 3 - save report, clean raw data
 $RunHost = Join-Path $DataHost $Run
@@ -126,6 +133,14 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $Dest = Join-Path $OutDir ("aws-security-audit-$Account-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.md')
 Copy-Item -LiteralPath (Join-Path $RunHost 'report.md') -Destination $Dest
 Copy-Item -LiteralPath (Join-Path $RunHost 'coverage.tsv') -Destination ($Dest -replace '\.md$', '.coverage.tsv')
+$Extended = Join-Path $RunHost 'ampliado\report.md'
+if (Test-Path -LiteralPath $Extended) {
+    $ExtDir = Join-Path $OutDir 'ampliados'
+    New-Item -ItemType Directory -Path $ExtDir -Force | Out-Null
+    $ExtDest = Join-Path $ExtDir (Split-Path -Leaf $Dest)
+    Copy-Item -LiteralPath $Extended -Destination $ExtDest
+    Write-Output "[done] extended report: $ExtDest"
+}
 if ($KeepRaw) {
     Write-Output "[done] raw data kept in $RunHost (contains sensitive inventory)"
 } else {

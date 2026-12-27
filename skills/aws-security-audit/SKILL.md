@@ -48,6 +48,7 @@ Never reuse another skill's container (e.g. `awsincident-*`) or mount dir.
 |---|---|---|
 | `scripts/collect.sh` | inside container | All AWS calls (read-only). Writes `raw/**.json`, `coverage.tsv` (check, region, status, detail) and `meta.json`. Regions in parallel. |
 | `scripts/analyze.py` | inside container | Offline. Normalizes, de-duplicates and scores → `findings.json` + `report.md` (Spanish). No AWS calls. |
+| `scripts/enrich.py` | inside container | Offline. Writes an **extended copy** of `report.md`: a prioritized action plan, and per finding type what it means, why it is a risk, what to do, a read-only check, an example fix and FSBP/CIS references; plus how to close each coverage gap. `report.md` is not modified. No AWS calls. |
 | `scripts/run.ps1` | Windows host (PowerShell) | Steps 1–3 in one command, same flow as `run.sh`. See "Windows script". |
 | `scripts/run.sh` | Linux host (bash) | Steps 1–3 in one command: connect → collect → analyze → save the report → delete the raw data. See "Linux / bash". |
 
@@ -93,6 +94,10 @@ docker cp "$Skill\scripts\analyze.py" "${ContainerName}:/opt/awsaudit/analyze.py
 docker exec $ContainerName sh -c "sed -i 's/\r$//' /opt/awsaudit/*"   # CRLF from Windows
 docker exec $ContainerName bash /opt/awsaudit/collect.sh "/data/$Run" $DefaultRegion $Categories.Split(' ')
 docker exec $ContainerName python3 /opt/awsaudit/analyze.py "/data/$Run"
+# Optional extended copy (explanations + recommendations): /data/$Run/ampliado/report.md
+docker cp "$Skill\scripts\enrich.py" "${ContainerName}:/opt/awsaudit/enrich.py"
+docker exec $ContainerName sh -c "sed -i 's/\r$//' /opt/awsaudit/enrich.py"
+docker exec $ContainerName python3 /opt/awsaudit/enrich.py --out-dir "/data/$Run/ampliado" "/data/$Run/report.md"
 ```
 
 Give `collect.sh` a command timeout of at least 10 minutes (or run it in
@@ -140,8 +145,19 @@ Save it for the user and clean the raw data:
 $Host_ = "$env:TEMP\awsaudit-$AccountId-data\$Run"
 $Dest = "<report folder the user chose>\aws-security-audit-$AccountId-$(Get-Date -Format yyyyMMdd).md"
 Copy-Item "$Host_\report.md" $Dest
+if (Test-Path "$Host_\ampliado\report.md") {   # extended copy from enrich.py
+    $Ext = New-Item -ItemType Directory (Join-Path (Split-Path $Dest) "ampliados") -Force
+    Copy-Item "$Host_\ampliado\report.md" (Join-Path $Ext (Split-Path -Leaf $Dest))
+}
 Remove-Item $Host_ -Recurse -Force   # raw JSON may contain sensitive inventory; keep only if the user asks
 ```
+
+The extended report has the same findings as `report.md`, plus generic
+explanations and recommendations from a fixed catalog in `enrich.py`. Its
+remediation commands are **examples for the account owner**: never run
+them. Its notes marked as hypothesis are not verified by the audit; say so
+if you quote them. A finding type that is not in the catalog only gets the
+remediation text that `analyze.py` already gave it.
 
 Then give the user a short summary (counts, top High items, main gaps) and
 the report path. Don't paste raw findings JSON into chat.
@@ -171,8 +187,9 @@ uses the container `awsaudit-<account>` and the data folder
 `%TEMP%\awsaudit-<account>-data`, runs `collect.sh` and `analyze.py` inside
 the container, saves
 `<OutDir>\aws-security-audit-<account>-<timestamp>.md` (plus
-`.coverage.tsv`) and deletes the raw run folder unless `-KeepRaw`.
-`-OutDir` is required. The tunables `AUDIT_PARALLEL`, `SH_MAX` and
+`.coverage.tsv`), saves the extended copy from `enrich.py` under
+`<OutDir>\ampliados\` with the same file name, and deletes the raw run
+folder unless `-KeepRaw`. `-OutDir` is required. The tunables `AUDIT_PARALLEL`, `SH_MAX` and
 `S3_MAX` are read from the environment.
 
 ## Linux / bash — `scripts/run.sh`
@@ -207,7 +224,9 @@ it does:
    written as root).
 3. **Save** — copies the report to
    `<out-dir>/aws-security-audit-<account>-<timestamp>.md` (plus
-   `.coverage.tsv`) and deletes the raw run folder, unless `--keep-raw`.
+   `.coverage.tsv`), saves the extended copy from `enrich.py` under
+   `<out-dir>/ampliados/` with the same file name, and deletes the raw run
+   folder, unless `--keep-raw`.
 
 `--out-dir` is required: there is no default report folder. The tunables
 `AUDIT_PARALLEL`, `SH_MAX` and `S3_MAX` are read from the environment. The

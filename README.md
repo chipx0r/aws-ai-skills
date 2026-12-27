@@ -228,6 +228,7 @@ All under [skills/aws-security-audit](skills/aws-security-audit):
 | [SKILL.md](skills/aws-security-audit/SKILL.md) | The skill: inputs, steps, what is collected, report format, safety rules |
 | [scripts/collect.sh](skills/aws-security-audit/scripts/collect.sh) | Collector: every AWS call, raw JSON and one coverage row per call |
 | [scripts/analyze.py](skills/aws-security-audit/scripts/analyze.py) | Analyzer, Python standard library only: writes `findings.json` and `report.md` |
+| [scripts/enrich.py](skills/aws-security-audit/scripts/enrich.py) | Offline: writes an extended copy of the report with an action plan and, per finding type, an explanation, recommendations and a read-only check |
 | [scripts/run.ps1](skills/aws-security-audit/scripts/run.ps1) | Windows/PowerShell: the whole run in one command, same flow as `run.sh` |
 | [scripts/run.sh](skills/aws-security-audit/scripts/run.sh) | Linux/bash: connect, collect, analyze, save the report and delete the raw data in one command |
 
