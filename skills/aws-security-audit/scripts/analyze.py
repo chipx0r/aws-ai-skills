@@ -230,9 +230,13 @@ if org and not absent(org) and org.get("MasterAccountId") == acct:
 # ------------------------------------------------------------------ B: fallback checks
 trails = load("fallback/cloudtrail_trails.json")
 if trails is not None and not absent(trails):
-    good = []
+    good, unknown = [], []
     for i, t in enumerate(trails):
-        st = load("fallback/cloudtrail_status_%d.json" % i) or {}
+        st = load("fallback/cloudtrail_status_%d.json" % i)
+        if st is None or absent(st):
+            # get-trail-status denied/failed: logging state UNKNOWN, not "off"
+            unknown.append(t)
+            continue
         if st.get("IsLogging"):
             good.append(t)
             if not t.get("Validation"):
@@ -241,7 +245,13 @@ if trails is not None and not absent(trails):
             if not t.get("Kms"):
                 add("B1", "CLI", "Low", "Trail sin cifrado KMS", t.get("Home", "global"), t.get("Name", ""),
                     "Cifrar los logs con una CMK de KMS.", "CloudTrail.2")
-    if not [t for t in good if t.get("MultiRegion")]:
+    unknown_mr = [t for t in unknown if t.get("MultiRegion")]
+    if not [t for t in good if t.get("MultiRegion")] and unknown_mr:
+        add("B1", "CLI", "Info", "No se pudo verificar si el trail multi-región registra (GetTrailStatus sin permiso)",
+            "global", ", ".join(t.get("Name", "") for t in unknown_mr),
+            "Verificar desde la cuenta dueña del trail (p. ej. trail de organización en la cuenta de gestión).",
+            "CloudTrail.1")
+    elif not [t for t in good if t.get("MultiRegion")]:
         add("B1", "CLI", "High", "No hay un trail multi-región de CloudTrail registrando",
             fix="Crear un trail multi-región (management events read/write) hacia un bucket protegido.",
             control="CloudTrail.1")

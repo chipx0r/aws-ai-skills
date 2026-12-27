@@ -273,9 +273,10 @@ adds a collector, an analyzer and a cross-account merge script.
 - **Chain of custody**: every command is logged, every evidence file gets
   a SHA-256, and a source that is missing or denied is reported as a gap.
 
-A read-only guard in the collector refuses any AWS call that is not a
-describe, list, get or lookup, and refuses reads of secrets, parameters,
-console output and S3 objects other than log files. Containment is only
+A read-only guard in the collector refuses any AWS call that is not in a
+closed allow-list of the exact operations it uses, so reads of secrets,
+parameters and console output are blocked. S3 downloads are limited to
+AWS-delivered log files. Containment is only
 recommended in the report, never executed.
 
 ### Requirements

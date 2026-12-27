@@ -45,12 +45,20 @@ install) — follow its Step 1 with:
    get-parameter(s)`, `s3api get-object` of business data, no DB connections.
    The only S3 downloads are log objects (CloudTrail/flow/ALB) into the case
    folder.
-4. Every AWS call goes through `ir_collect.py`'s guard
-   (`^(describe|list|get|lookup|filter|batch-get|search)-` +
-   `download-db-log-file-portion`, minus a deny-list of secret/console/object
-   reads, plus `s3 ls` / `s3 cp s3://… <case dir>`). If you need an ad-hoc
-   query, it must satisfy the same rule — otherwise **don't run it**; ask the
-   user to run it themselves if they decide to.
+4. Every AWS call goes through `ir_collect.py`'s guard: a **closed
+   allow-list** (`ALLOW`) of the exact `(service, operation)` pairs the
+   collector uses — no prefix rule, because `get-`/`describe-`/`batch-get-`
+   also cover data and secret reads (`ssm get-parameter-history`,
+   `dynamodb get-item`, `lambda get-function`, `glue get-connection`,
+   `ec2 describe-instance-attribute --attribute userData`, …). It also
+   refuses `--endpoint-url`, `--profile`, `--cli-input-json`, `--debug` and
+   similar options. S3 is limited to `s3 ls s3://…` and exactly
+   `s3 cp s3://<bucket>/[prefix/]AWSLogs/[o-…/]<acct>/{CloudTrail|vpcflowlogs|elasticloadbalancing}/… <case>/raw/… --recursive --only-show-errors`.
+   An ad-hoc query is allowed only if it is already in `ALLOW` and passes
+   the same option checks; otherwise **don't run it** — ask the user to run
+   it themselves if they decide to. Adding an operation to `ALLOW` is a code
+   change: only with the user's explicit OK, and only read operations that
+   return metadata or logs, never data or secrets.
 5. Containment is only **recommended** in the report, never executed.
 6. Never paste raw evidence (log lines with PII, full request bodies,
    secrets) into chat; summarize and point to files.
@@ -70,7 +78,7 @@ permissions show up as `denied` gaps.
 
 | File | Runs | Purpose |
 |---|---|---|
-| `scripts/ir_collect.py` | inside container | Phases `scope` → `evidence` → `pivot`. Read-only guard, `commands.log`, `gaps.tsv`, `manifest.sha256`. |
+| `scripts/ir_collect.py` | inside container | Phases `scope` → `evidence` → `pivot`. Read-only allow-list guard, `commands.log`, `gaps.tsv`, `manifest.sha256`. |
 | `scripts/ir_analyze.py` | inside container | Offline correlation → `analysis/{report.md, findings.json, iocs.json, timeline.csv}`. No AWS calls. |
 | `scripts/ir_merge.py` | throwaway container (no creds) | Cross-account only: merges the `analysis/` of 2+ cases into one timeline/IOC/finding set. No AWS calls. |
 

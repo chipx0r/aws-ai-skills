@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """aws-security-incident collector. Runs INSIDE the aws-cli-connect container.
 
-STRICTLY READ-ONLY: every AWS call goes through aws(), which refuses any
-operation that is not describe/list/get/lookup/filter (plus `s3 ls` and
-`s3 cp s3://... <case dir>` downloads of log objects), and refuses secret
-reads (GetSecretValue, SSM GetParameter*, GetPasswordData, console output...).
+STRICTLY READ-ONLY: every AWS call goes through aws() -> guard(), a closed
+allow-list of the exact (service, operation) pairs this collector uses, plus
+`s3 ls` and `s3 cp s3://.../AWSLogs/<acct>/{CloudTrail,vpcflowlogs,
+elasticloadbalancing}/... <case dir>/raw/...` downloads of AWS-delivered log
+objects. Anything else (secret/data reads, writes, unknown ops) is refused.
 Never touches an EC2 instance (no SSM sessions/commands, no Instance Connect).
 
 Usage: ir_collect.py <case_dir> <scope|evidence|pivot>
@@ -51,24 +52,64 @@ def ISO(t):
 
 
 # ------------------------------------------------------------------ read-only guard
-READ_OP = re.compile(r"^(describe|list|get|lookup|filter|batch-get|search)-|^download-db-log-file-portion$")
-DENY_OP = {"get-secret-value", "batch-get-secret-value", "get-parameter", "get-parameters", "get-parameters-by-path",
-           "get-password-data", "get-console-output", "get-console-screenshot", "get-login-password",
-           "get-session-token", "get-federation-token", "get-authorization-token", "get-object",
-           "get-object-torrent", "get-credential-report", "get-launch-template-data"}
+# Closed ALLOW-list: exactly the operations this collector needs, nothing else.
+# A prefix rule (describe-/get-/list-/batch-get-) is NOT enough: it would let
+# through data/secret reads such as ssm get-parameter-history,
+# dynamodb get-item/batch-get-item, lambda get-function (env vars),
+# glue get-connection (passwords), kinesis get-records, athena get-query-results.
+# Adding an operation here is a deliberate code change, to be reviewed.
+ALLOW = {
+    "sts": {"get-caller-identity"},
+    "ec2": {"describe-regions", "describe-instances", "describe-network-interfaces", "describe-nat-gateways",
+            "describe-vpc-endpoints", "describe-vpc-peering-connections", "describe-transit-gateway-attachments",
+            "describe-vpc-endpoint-service-configurations", "describe-security-groups", "describe-flow-logs"},
+    "iam": {"get-instance-profile", "get-role", "list-attached-role-policies", "get-policy", "get-policy-version",
+            "list-role-policies", "get-role-policy"},
+    "rds": {"describe-db-clusters", "describe-db-instances", "describe-db-log-files", "download-db-log-file-portion",
+            "describe-events", "describe-db-snapshots", "describe-db-snapshot-attributes",
+            "describe-db-cluster-snapshots", "describe-db-cluster-snapshot-attributes", "describe-export-tasks"},
+    "cloudtrail": {"describe-trails", "get-trail-status", "get-event-selectors", "lookup-events"},
+    "logs": {"describe-log-groups", "filter-log-events"},
+    "elbv2": {"describe-target-groups", "describe-target-health", "describe-load-balancer-attributes"},
+    "wafv2": {"get-web-acl-for-resource", "get-logging-configuration"},
+    "route53resolver": {"list-resolver-query-log-config-associations", "get-resolver-query-log-config"},
+    "organizations": {"describe-organization", "list-accounts", "list-delegated-administrators", "list-policies"},
+    "guardduty": {"list-detectors", "list-findings", "get-findings"},
+    "cloudwatch": {"get-metric-statistics"},
+    "ssm": {"describe-sessions", "list-commands"},
+}
+# Global CLI options that could redirect credentials/endpoints or change what runs.
+DENY_OPTS = {"--endpoint-url", "--profile", "--ca-bundle", "--no-verify-ssl", "--cli-input-json",
+             "--cli-input-yaml", "--generate-cli-skeleton", "--debug"}
+# s3: only AWS-delivered log objects (CloudTrail, VPC flow logs, ALB access logs).
+S3_LOG_KEY = re.compile(r"^s3://[A-Za-z0-9][A-Za-z0-9._\-]{1,253}/(?:[^\s]*/)?AWSLogs/(?:o-[a-z0-9]{10,32}/)?\d{12}/"
+                        r"(?:CloudTrail|vpcflowlogs|elasticloadbalancing)/")
+S3_ANY = re.compile(r"^s3://[A-Za-z0-9][A-Za-z0-9._\-]{1,253}/\S*$")
+
+
+def _blocked(args, why):
+    sys.exit("BLOCKED by read-only guard (%s): aws %s" % (why, " ".join(map(str, args[:2]))))
 
 
 def guard(args):
+    if len(args) < 2 or not all(isinstance(a, str) for a in args):
+        _blocked(args, "malformed call")
     svc, op = args[0], args[1]
+    for a in args[2:]:
+        if a.split("=", 1)[0] in DENY_OPTS:
+            _blocked(args, "option %s not allowed" % a.split("=", 1)[0])
     if svc == "s3":
-        if op == "ls":
+        if op == "ls" and len(args) == 3 and S3_ANY.match(args[2]):
             return
-        if op == "cp" and args[2].startswith("s3://") and \
-                os.path.abspath(args[3]).startswith(os.path.abspath(CASE) + os.sep):
+        # exactly: s3 cp s3://<log key prefix> <dir under CASE/raw>/ --recursive --only-show-errors
+        if op == "cp" and len(args) == 6 and args[4:] == ["--recursive", "--only-show-errors"] \
+                and S3_LOG_KEY.match(args[2]) and ".." not in args[2] \
+                and os.path.realpath(args[3]).startswith(os.path.realpath(RAW) + os.sep):
             return
-    elif op not in DENY_OP and READ_OP.match(op):
+        _blocked(args, "s3 call outside the log-download pattern")
+    if op in ALLOW.get(svc, ()):
         return
-    sys.exit("BLOCKED by read-only guard: aws %s %s" % (svc, op))
+    _blocked(args, "operation not in the allow-list")
 
 
 def classify(err):
