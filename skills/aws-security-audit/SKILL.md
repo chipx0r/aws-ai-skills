@@ -7,7 +7,8 @@ description: >
   fallback checks (CloudTrail, S3 public access, open SGs, IMDSv1, root and
   password policy, Budgets). Strictly read-only; disabled services are
   coverage gaps. One account per session. Uses `aws-cli-connect` (key +
-  secret only); ships collect.sh + analyze.py; Spanish markdown report.
+  secret only); ships collect.sh + analyze.py, plus run.ps1 (Windows) and
+  run.sh (Linux/bash); Spanish markdown report.
   Trigger for "run a security audit on AWS account X", "audita la seguridad
   de AWS", "check AWS security posture", or similar.
 argument-hint: "[ExpectedAccountId, AccessKeyIdSource, SecretAccessKeySource, optional DefaultRegion, optional Categories]"
@@ -47,6 +48,8 @@ Never reuse another skill's container (e.g. `awsincident-*`) or mount dir.
 |---|---|---|
 | `scripts/collect.sh` | inside container | All AWS calls (read-only). Writes `raw/**.json`, `coverage.tsv` (check, region, status, detail) and `meta.json`. Regions in parallel. |
 | `scripts/analyze.py` | inside container | Offline. Normalizes, de-duplicates and scores → `findings.json` + `report.md` (Spanish). No AWS calls. |
+| `scripts/run.ps1` | Windows host (PowerShell) | Steps 1–3 in one command, same flow as `run.sh`. See "Windows script". |
+| `scripts/run.sh` | Linux host (bash) | Steps 1–3 in one command: connect → collect → analyze → save the report → delete the raw data. See "Linux / bash". |
 
 They are copied into the container on each run (they're small), so edits
 to the skill take effect immediately.
@@ -142,6 +145,73 @@ Remove-Item $Host_ -Recurse -Force   # raw JSON may contain sensitive inventory;
 
 Then give the user a short summary (counts, top High items, main gaps) and
 the report path. Don't paste raw findings JSON into chat.
+
+## Windows script — `scripts/run.ps1`
+
+`scripts/run.ps1` runs Steps 1–3 in one command (Windows PowerShell 5.1 and
+PowerShell 7). Prefer it to pasting the snippets of Steps 1–3. Step 0
+(gather the inputs, ask for the report folder) and the safety rules still
+apply. It calls `aws-cli-connect`'s `scripts\connect.ps1`, which must be
+installed next to this skill (override with the `AWS_CLI_CONNECT` env var).
+
+```powershell
+$Skill = "$env:USERPROFILE\.claude\skills\aws-security-audit"   # adjust if installed elsewhere
+& "$Skill\scripts\run.ps1" -Account "<12-digit account id>" `
+  -KeyIdEnv <VAR_WITH_KEY_ID> -SecretEnv <VAR_WITH_SECRET> `
+  -Region us-east-1 -Categories "native fallback" `
+  -OutDir "<report folder the user chose>"
+if ($LASTEXITCODE -ne 0) { throw "aws-security-audit failed" }
+# or -Csv C:\path\accessKeys.csv instead of the two env parameters,
+# or -CredentialsFile FILE (section [<account id>]).
+# If the container is already authenticated, the key parameters can be omitted.
+```
+
+Run it in the background or with a timeout of at least 15 minutes. It
+uses the container `awsaudit-<account>` and the data folder
+`%TEMP%\awsaudit-<account>-data`, runs `collect.sh` and `analyze.py` inside
+the container, saves
+`<OutDir>\aws-security-audit-<account>-<timestamp>.md` (plus
+`.coverage.tsv`) and deletes the raw run folder unless `-KeepRaw`.
+`-OutDir` is required. The tunables `AUDIT_PARALLEL`, `SH_MAX` and
+`S3_MAX` are read from the environment.
+
+## Linux / bash — `scripts/run.sh`
+
+On a Linux host, `scripts/run.sh` runs Steps 1–3 in one command. Step 0
+(gather the inputs, ask for the report folder) still applies, and so do
+the safety rules. It needs the `aws-cli-connect` skill next to this one
+(it calls its `scripts/connect.sh`; override the path with the
+`AWS_CLI_CONNECT` env var).
+
+```bash
+SKILL="$HOME/.claude/skills/aws-security-audit"   # adjust if installed elsewhere
+bash "$SKILL/scripts/run.sh" --account "<12-digit account id>" \
+  --key-id-env <VAR_WITH_KEY_ID> --secret-env <VAR_WITH_SECRET> \
+  --region us-east-1 --categories "native fallback" \
+  --out-dir "<report folder the user chose>"
+# or --csv /path/to/accessKeys.csv instead of the two env options,
+# or --credentials-file ~/.aws-audit/credentials (section [<account id>]).
+# If the container is already authenticated, the key options can be omitted.
+```
+
+Run it in the background or with a timeout of at least 15 minutes. What
+it does:
+
+1. **Container** — `connect.sh` with `--container awsaudit-<account>`,
+   `--expected-account <account>`, `--mount
+   ~/.cache/awsaudit-<account>-data:/data` (mode 700) and
+   `--packages "jq findutils python3"`.
+2. **Collect + analyze** — copies `collect.sh` and `analyze.py` into the
+   container and runs both there, like the PowerShell Step 2. Then it
+   gives the run folder back to the host user with `chown` (the mount is
+   written as root).
+3. **Save** — copies the report to
+   `<out-dir>/aws-security-audit-<account>-<timestamp>.md` (plus
+   `.coverage.tsv`) and deletes the raw run folder, unless `--keep-raw`.
+
+`--out-dir` is required: there is no default report folder. The tunables
+`AUDIT_PARALLEL`, `SH_MAX` and `S3_MAX` are read from the environment. The
+host needs `python3` only with `--csv` or `--credentials-file`.
 
 ## Re-running periodically
 
