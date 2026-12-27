@@ -7,7 +7,8 @@ description: >
   secret, written once to the container's ~/.aws/credentials via stdin
   (never args, never -e, never printed). No SSO, host profiles, STS tokens
   or roles. Handles create/reuse, identity check, docker exec and an
-  optional concurrency semaphore. Layer 2 skills delegate here. Trigger for
+  optional concurrency semaphore. Ships scripts/connect.ps1 (Windows) and
+  scripts/connect.sh (Linux/bash). Layer 2 skills delegate here. Trigger for
   "spin up an AWS docker connector", "aws cli daemon container", or
   "connect to AWS with an access key and secret".
 argument-hint: "[ContainerName, AccessKeyIdSource, SecretAccessKeySource, DefaultRegion, optional ExpectedAccountId, optional DataMountPoints]"
@@ -129,7 +130,7 @@ if ($needsAuth) {
     if ($secret.Length -ne 40) { throw "Secret Access Key looks malformed (expected 40 chars)." }
 
     "[default]`naws_access_key_id = $keyId`naws_secret_access_key = $secret`n" |
-      docker exec -i $ContainerName sh -c 'umask 077 && mkdir -p ~/.aws && cat > ~/.aws/credentials'
+      docker exec -i $ContainerName sh -c "umask 077 && mkdir -p ~/.aws && tr -d '\r' | sed '1s/^\xEF\xBB\xBF//' > ~/.aws/credentials"   # drops the CR and the UTF-8 BOM that PowerShell may add
     Remove-Variable keyId, secret
 
     docker exec $ContainerName sh -c "aws configure set region $DefaultRegion && aws configure set output json"
@@ -241,6 +242,100 @@ docker exec -it <ContainerName> bash
 ```
 
 Manual shells are **not** subject to the concurrency-slot semaphore.
+
+## Windows script — `scripts/connect.ps1`
+
+`scripts/connect.ps1` is Step 1 as one script (Windows PowerShell 5.1 and
+PowerShell 7). Prefer it to pasting the Step 1 snippet: same auth policy,
+same checks, prints `identity: <arn>` and exits 1 on any failure.
+
+```powershell
+$Connect = "$env:USERPROFILE\.claude\skills\aws-cli-connect\scripts\connect.ps1"   # adjust if installed elsewhere
+& $Connect -Container "<container name, unique per client/account>" -Region "<e.g. us-east-1>" `
+  -ExpectedAccount "<12-digit account id>" `
+  -KeyIdEnv CLIENTX_AWS_ACCESS_KEY_ID -SecretEnv CLIENTX_AWS_SECRET_ACCESS_KEY `
+  -Mount "$env:TEMP\<client>-aws-data:/data"
+if ($LASTEXITCODE -ne 0) { throw "aws-cli-connect failed" }
+```
+
+Parameters: `-KeyIdEnv` / `-SecretEnv` take the **names** of the env vars;
+or use `-Csv FILE` (the console's `accessKeys.csv`), or `-CredentialsFile
+FILE -ProfileName NAME` (INI file, one section per account; a section with
+`aws_session_token` and the host's `~\.aws\credentials` are refused).
+`-Mount` is repeatable (`"HOST_DIR:CONTAINER_DIR"`), `-Packages "jq
+findutils"` installs rpm packages inside the container if missing, and
+`-Rotate` rewrites the key of an existing container. It needs no Python.
+Unlike `connect.sh`, it does not check the file permissions of
+`-CredentialsFile`: keep that file readable only by the user.
+
+## Linux / bash — `scripts/connect.sh`
+
+On a Linux host, use `scripts/connect.sh` instead of the PowerShell snippet
+of Step 1. It does the same thing with the same auth policy (long-term
+`AKIA` key + secret only) and prints `identity: <arn>`; it exits 1 on any
+failure. Everything else in this skill (Step 2, rotation, safety rules,
+contract) applies unchanged, with `docker exec "$CONTAINER" …` in bash.
+
+| PowerShell input | `connect.sh` option |
+|---|---|
+| `ContainerName` | `--container NAME` |
+| `AccessKeyIdSource` / `SecretAccessKeySource` | `--key-id-env VAR --secret-env VAR` (the **names** of env vars), or `--csv FILE` (the console's `accessKeys.csv`), or `--credentials-file FILE --profile NAME` |
+| `DefaultRegion` | `--region REGION` |
+| `ExpectedAccountId` | `--expected-account ID` |
+| `DataMountPoints` | `--mount HOST_DIR:CONTAINER_DIR` (repeatable; host dir created with mode `700`) |
+| re-auth block with `$needsAuth = $true` | `--rotate` |
+| — | `--packages "jq findutils"`: rpm packages a caller needs **inside** the container, installed with dnf/yum only if missing |
+
+```bash
+CONNECT="$HOME/.claude/skills/aws-cli-connect/scripts/connect.sh"   # adjust if installed elsewhere
+CONTAINER="<container name, unique per client/account>"
+bash "$CONNECT" --container "$CONTAINER" --region "<e.g. us-east-1>" \
+  --expected-account "<12-digit account id>" \
+  --key-id-env CLIENTX_AWS_ACCESS_KEY_ID --secret-env CLIENTX_AWS_SECRET_ACCESS_KEY \
+  --mount "$HOME/.cache/<client>-aws-data:/data"
+```
+
+Notes:
+- The env vars must be exported in the shell that runs the command (e.g.
+  the user runs `read -rs CLIENTX_AWS_SECRET_ACCESS_KEY; export …`). Never
+  ask the user to paste the secret into the chat.
+- `--credentials-file` is an AWS-style INI file with one section per
+  account (e.g. `~/.aws-audit/credentials`, mode `600`). Only the named
+  section is read. It is refused if it is readable by group/others, if it
+  is the host's `~/.aws/credentials`, or if the section has an
+  `aws_session_token`. Never open or print the file; pass only its path.
+- Mounts only apply when the container is created. To change them the
+  container must be recreated, only on explicit user request.
+- Docker must be reachable by the user (`docker info`). If it says
+  `permission denied … docker.sock`, the user must add themselves to the
+  `docker` group — never do that for them and never use `sudo docker`.
+- The host needs `python3` only for `--csv` or `--credentials-file`.
+  The script uses GNU `stat` and `readlink -f`: Linux only, not macOS.
+- Files the container writes into a mount belong to root on the host. Give
+  them back before the host user reads or deletes them:
+  `docker exec "$CONTAINER" chown -R "$(id -u):$(id -g)" /data/<subdir>`.
+- Never run it with `set -x` or `bash -x`: that would print the secret.
+
+Concurrency semaphore in bash (`flock` locks die with the process, so
+there are no stale locks to reclaim):
+
+```bash
+LOCK_DIR="$HOME/.cache/<client>-aws-locks"; MAX_SLOTS=8
+mkdir -p "$LOCK_DIR"
+deadline=$((SECONDS + 60)); slot_fd=""
+while [ -z "$slot_fd" ]; do
+  for i in $(seq 1 "$MAX_SLOTS"); do
+    exec {fd}>"$LOCK_DIR/slot-$i.lock"
+    if flock -n "$fd"; then slot_fd=$fd; break; fi
+    exec {fd}>&-
+  done
+  [ -n "$slot_fd" ] && break
+  [ $SECONDS -lt $deadline ] || { echo "All $MAX_SLOTS slots busy" >&2; exit 1; }
+  sleep 2
+done
+# ... run the docker exec command(s) here ...
+exec {slot_fd}>&-     # releases the lock
+```
 
 ## Safety rules
 

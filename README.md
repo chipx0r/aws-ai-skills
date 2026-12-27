@@ -19,7 +19,8 @@ More AWS skills will be added here over time. The GCP counterparts are in
 
 - An agent that loads `SKILL.md` skills, such as Claude Code.
 - Docker, and a Windows host with PowerShell: the snippets in these skills
-  are PowerShell.
+  are PowerShell. On a Linux host, each skill has a "Linux / bash" section
+  and bash scripts (`connect.sh`, `run.sh`).
 - Whatever each skill lists in its own section below.
 
 ## Install
@@ -97,7 +98,9 @@ not hard-code an account, a key or a container name. You, or a small
 
 - Docker, with its daemon running.
 - A Windows host with PowerShell: every snippet in the skill is PowerShell
-  (tested with Windows PowerShell 5.1 and PowerShell 7).
+  (tested with Windows PowerShell 5.1 and PowerShell 7). Or a Linux host
+  with bash, using `scripts/connect.sh` (needs `python3` only to read a
+  CSV or a credentials file).
 - An IAM user access key and its secret, available through an environment
   variable or the CSV file the AWS console downloads.
 
@@ -135,6 +138,8 @@ All under [skills/aws-cli-connect](skills/aws-cli-connect):
 | File | Purpose |
 |---|---|
 | [SKILL.md](skills/aws-cli-connect/SKILL.md) | The whole skill: auth policy, steps, snippets, safety rules, contract |
+| [scripts/connect.ps1](skills/aws-cli-connect/scripts/connect.ps1) | Windows/PowerShell version of Step 1, with the same parameters and checks as `connect.sh` |
+| [scripts/connect.sh](skills/aws-cli-connect/scripts/connect.sh) | Linux/bash version of Step 1: create or reuse the container, write the key through stdin, check the identity and the expected account |
 
 ### Security notes
 
@@ -185,7 +190,8 @@ It is a **Layer 2** skill: it uses `aws-cli-connect` for the container.
 - A long-term IAM access key (`AKIA…`) and its secret for the account.
   Recommended policies: AWS-managed `SecurityAudit` and `ViewOnlyAccess`.
 - The host needs no Python and no `jq`: both scripts run inside the
-  `amazon/aws-cli` container. The snippets in the skill are PowerShell.
+  `amazon/aws-cli` container. The snippets in the skill are PowerShell;
+  on Linux, `scripts/run.sh` does the whole run in one command.
 
 ### Install
 
@@ -222,6 +228,8 @@ All under [skills/aws-security-audit](skills/aws-security-audit):
 | [SKILL.md](skills/aws-security-audit/SKILL.md) | The skill: inputs, steps, what is collected, report format, safety rules |
 | [scripts/collect.sh](skills/aws-security-audit/scripts/collect.sh) | Collector: every AWS call, raw JSON and one coverage row per call |
 | [scripts/analyze.py](skills/aws-security-audit/scripts/analyze.py) | Analyzer, Python standard library only: writes `findings.json` and `report.md` |
+| [scripts/run.ps1](skills/aws-security-audit/scripts/run.ps1) | Windows/PowerShell: the whole run in one command, same flow as `run.sh` |
+| [scripts/run.sh](skills/aws-security-audit/scripts/run.sh) | Linux/bash: connect, collect, analyze, save the report and delete the raw data in one command |
 
 The report and the analyzer's messages are in Spanish.
 
@@ -286,8 +294,8 @@ recommended in the report, never executed.
   available) in each account involved.
 - From you: account ID, region, time window (UTC), the app instance IDs
   and the database identifiers.
-- The snippets in the skill are PowerShell. It was tested on Windows only,
-  with synthetic data.
+- The snippets in the skill are PowerShell, with a "Linux / bash" section
+  for Linux hosts. It was tested on Windows only, with synthetic data.
 
 ### Install
 
