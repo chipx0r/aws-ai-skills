@@ -28,6 +28,10 @@ INI file with one section per account. -ProfileName defaults to the section
 named <account id>. If -Region is not given, the section's `region` is used.
 .PARAMETER ProfileName
 Section of -CredentialsFile to use.
+.PARAMETER Login
+Instead of a key, sign in with `aws login --remote` (see aws-cli-connect).
+Pass it on every run of that container. When a sign-in is needed, the run
+stops with "LOGIN REQUIRED:" unless it is in the user's own terminal.
 .PARAMETER Region
 Default region. Default: us-east-1.
 .PARAMETER Categories
@@ -49,6 +53,7 @@ param(
     [string]$Csv,
     [string]$CredentialsFile,
     [string]$ProfileName,
+    [switch]$Login,
     [string]$Region,
     [string]$Categories = 'native fallback',
     [switch]$KeepRaw
@@ -72,6 +77,7 @@ foreach ($c in $catList) {
 if (-not (Test-Path -LiteralPath $Connect -PathType Leaf)) { Die "aws-cli-connect not found at $Connect" }
 
 $connectArgs = @{}
+if ($Login) { $connectArgs.Login = $true }
 if ($KeyIdEnv) { $connectArgs.KeyIdEnv = $KeyIdEnv }
 if ($SecretEnv) { $connectArgs.SecretEnv = $SecretEnv }
 if ($Csv) { $connectArgs.Csv = $Csv }

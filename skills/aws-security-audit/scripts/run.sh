@@ -4,7 +4,7 @@
 # Usage:
 #   run.sh --account 123456789012 --out-dir DIR \
 #          (--key-id-env VAR --secret-env VAR | --csv FILE |
-#           --credentials-file FILE [--profile NAME]) \
+#           --credentials-file FILE [--profile NAME] | --login) \
 #          [--region us-east-1] [--categories "native fallback"] [--keep-raw]
 #
 #   --out-dir   where the report (+ coverage.tsv) is saved. Required. The
@@ -13,6 +13,10 @@
 #               ~/.aws-audit/credentials, mode 600). --profile defaults to the
 #               section named <account id>. If --region is not given, the
 #               section's `region` is used (else us-east-1).
+#   --login     instead of a key, sign in with `aws login --remote` (see
+#               aws-cli-connect). Pass it on every run of that container. When
+#               a sign-in is needed, the run stops with "LOGIN REQUIRED:"
+#               unless it is in the user's own terminal.
 #   --keep-raw  keep the raw JSON (sensitive inventory). Default: deleted.
 #   The key options can be omitted when the container is already authenticated.
 #   Tunables via env: AUDIT_PARALLEL (4), SH_MAX (2000), S3_MAX (300).
@@ -34,13 +38,14 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --account)    ACCOUNT="$2"; shift 2 ;;
     --key-id-env|--secret-env|--csv) KEY_ARGS+=("$1" "$2"); shift 2 ;;
+    --login)      KEY_ARGS+=(--login); shift ;;
     --credentials-file) CRED_FILE="$2"; shift 2 ;;
     --profile)    PROFILE="$2"; shift 2 ;;
     --region)     REGION="$2"; shift 2 ;;
     --categories) CATEGORIES="$2"; shift 2 ;;
     --out-dir)    OUT_DIR="$2"; shift 2 ;;
     --keep-raw)   KEEP_RAW=1; shift ;;
-    -h|--help)    sed -n 2,23p "$0"; exit 0 ;;
+    -h|--help)    sed -n 2,27p "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done

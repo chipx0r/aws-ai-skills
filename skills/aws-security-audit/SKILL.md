@@ -7,11 +7,11 @@ description: >
   fallback checks (CloudTrail, S3 public access, open SGs, IMDSv1, root and
   password policy, Budgets). Strictly read-only; disabled services are
   coverage gaps. One account per session. Uses `aws-cli-connect` (key +
-  secret only); ships collect.sh + analyze.py, plus run.ps1 (Windows) and
+  secret, or `aws login`); ships collect.sh + analyze.py, plus run.ps1 (Windows) and
   run.sh (Linux/bash); Spanish markdown report.
   Trigger for "run a security audit on AWS account X", "audita la seguridad
   de AWS", "check AWS security posture", or similar.
-argument-hint: "[ExpectedAccountId, AccessKeyIdSource, SecretAccessKeySource, optional DefaultRegion, optional Categories]"
+argument-hint: "[ExpectedAccountId, AccessKeyIdSource + SecretAccessKeySource or Login, optional DefaultRegion, optional Categories]"
 license: MIT
 ---
 
@@ -33,8 +33,9 @@ install) — read and follow its Step 1, supplying:
 
 1. `ContainerName` = `awsaudit-<account-id>` — one container per audited
    account, so findings, credentials and mounts never bleed across clients.
-2. `AccessKeyIdSource` / `SecretAccessKeySource` — the AKIA key pair (the
-   only auth method `aws-cli-connect` accepts).
+2. `AccessKeyIdSource` / `SecretAccessKeySource` — the AKIA key pair; or
+   `Login` when the user asks to sign in with `aws login` (see "Signing in
+   with `aws login`" below).
 3. `ExpectedAccountId` = `<account-id>` — **required here** (abort on mismatch).
 4. `DefaultRegion` — default `us-east-1` (Trusted Advisor, Budgets, Cost
    Explorer and the credential report are global/us-east-1).
@@ -63,6 +64,7 @@ to the skill take effect immediately.
 - **Account id** (12 digits) — required. Never reuse a previous session's.
 - **Key pair source** (env vars, or the CSV the console downloads). Must be
   `AKIA…`; if the user offers SSO/role/session tokens, stop — not supported.
+  If the user prefers `aws login` to a key, use `-Login` instead.
 - **Default region** (optional, default `us-east-1`).
 - **Categories** (optional): `native`, `fallback` — default both.
 - **Report folder** — where to save the final report. Ask; there is no
@@ -235,6 +237,29 @@ it does:
 `AUDIT_PARALLEL`, `SH_MAX` and `S3_MAX` are read from the environment. The
 host needs `python3` only with `--csv` or `--credentials-file`.
 
+## Signing in with `aws login` (instead of a key)
+
+Only when the user asks for it. Add `-Login` to `run.ps1` (`--login` to
+`run.sh`) and give no key parameter:
+
+```powershell
+& "$Skill\scripts\run.ps1" -Account "<12-digit account id>" -Login -OutDir "<report folder>"
+```
+
+- When a sign-in is needed (first run, or the session ended after its 12
+  hours), the run stops with `LOGIN REQUIRED:` and a `docker exec -it
+  awsaudit-<account> aws login --remote` command. Ask the user to run it
+  in their own terminal, then run the same command again. Never ask for
+  the code in the chat. The details are in `aws-cli-connect`.
+- Pass `-Login` on **every** run of that container, also when it is
+  already signed in: without it the script expects a key and stops.
+- The session has the permissions of the person who signed in, usually
+  more than `SecurityAudit` + `ViewOnlyAccess`. The audit stays read-only
+  because `collect.sh` only reads; this makes the read-only rule below
+  more important, not less.
+- The batch scripts (`run_audit.*`) do not take it: a sign-in per account
+  cannot run unattended. Run the accounts one by one.
+
 ## Several accounts in one batch — `scripts/run_audit.sh` / `run_audit.ps1`
 
 Use it only when the user asks to audit several accounts at once and has
@@ -304,8 +329,9 @@ asks for it, since it implies unattended recurring access to the account.
   archive/update findings, or change any resource.
 - A disabled service or missing permission is a **coverage gap**, never a
   clean bill of health, and never something to self-fix or escalate.
-- Credentials only via `aws-cli-connect` (stdin → `~/.aws/credentials`);
-  never print the secret, the credentials file, or the full key id.
+- Credentials only via `aws-cli-connect` (stdin → `~/.aws/credentials`, or
+  its `aws login`); never print the secret, the credentials file, or the
+  full key id, and never ask for the login code in the chat.
 - One container per audited account (`awsaudit-<account-id>`); always pass
   `ExpectedAccountId`.
 - Single account per session. If Organizations shows a management account,
@@ -317,7 +343,8 @@ asks for it, since it implies unattended recurring access to the account.
 ## Contract for higher layers / callers
 
 1. `ExpectedAccountId` — required, no default.
-2. `AccessKeyIdSource` + `SecretAccessKeySource` — long-term AKIA key pair.
+2. `AccessKeyIdSource` + `SecretAccessKeySource` — long-term AKIA key pair;
+   or `Login`.
 3. Optional `DefaultRegion` (default `us-east-1`).
 4. Optional `Categories` subset (`native`, `fallback`) — default both.
 5. Report folder — required, no default.

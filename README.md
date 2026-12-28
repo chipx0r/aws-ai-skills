@@ -204,8 +204,9 @@ All under [skills/aws-cli-connect](skills/aws-cli-connect):
   file.
 - The key pair lives only inside the container and is deleted with it. To
   discard it, stop the container.
-- A long-term access key is the only method supported. Give that IAM user
-  the least privilege the work needs.
+- With a long-term access key, give that IAM user the least privilege the
+  work needs. With `aws login`, the session has the permissions of the
+  person who signs in.
 - The skill tells the agent to stay read-only unless you explicitly ask for
   a write.
 
@@ -258,6 +259,8 @@ It is a **Layer 2** skill: it uses `aws-cli-connect` for the container.
 - The `aws-cli-connect` skill, installed next to this one, and Docker.
 - A long-term IAM access key (`AKIA…`) and its secret for the account.
   Recommended policies: AWS-managed `SecurityAudit` and `ViewOnlyAccess`.
+  Or `aws login` (`-Login` / `--login` in `run.ps1` / `run.sh`; not in the
+  batch scripts).
 - The host needs no `jq`, and on Windows no Python: the collector, the
   analyzer and the summary run inside `amazon/aws-cli` containers. On
   Linux, `python3` is needed on the host to read a CSV or a credentials
@@ -282,7 +285,7 @@ The skill needs:
 | Input | Required | Meaning |
 |---|---|---|
 | Account id | yes | 12-digit id; the run aborts if the key belongs to another account |
-| Access key id and secret | yes | Where to read them from: environment variables, the CSV from the console, or a credentials file |
+| Access key id and secret | yes, unless you sign in with `aws login` | Where to read them from: environment variables, the CSV from the console, or a credentials file |
 | Report folder | yes | Where the final report is saved; there is no default |
 | Default region | no | Defaults to `us-east-1` |
 | Categories | no | `native`, `fallback` or both (default) |
@@ -440,7 +443,9 @@ executed.
 
 - The `aws-cli-connect` skill, installed next to this one, and Docker.
 - An IAM access key with `ReadOnlyAccess` (plus `SecurityAudit` if
-  available) in each account involved.
+  available) in each account involved. Or `aws login`, with an identity
+  made for the investigation: the analysis excludes the events of the
+  identity that signs in.
 - From you: account ID, region, time window (UTC), the app instance IDs
   and the database identifiers.
 - Windows with PowerShell or Linux with bash: the skill has PowerShell

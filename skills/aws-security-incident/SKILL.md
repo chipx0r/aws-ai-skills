@@ -10,7 +10,7 @@ description: >
   ir_collect/ir_analyze/ir_merge; sha256 chain of custody; Spanish report.
   Trigger for "investiga el incidente en AWS", "rastrea al atacante",
   "sacaron datos de la base de datos", "forense AWS", or similar.
-argument-hint: "[ExpectedAccountId, AccessKeyIdSource, SecretAccessKeySource, Region, Start, End, App instance ids, DB ids, optional log groups/IOCs]"
+argument-hint: "[ExpectedAccountId, AccessKeyIdSource + SecretAccessKeySource or Login, Region, Start, End, App instance ids, DB ids, optional log groups/IOCs]"
 license: MIT
 ---
 
@@ -24,7 +24,9 @@ install) — follow its Step 1 with:
 
 1. `ContainerName` = `awsincident-<account-id>` (never share with
    `awsaudit-*` or other clients).
-2. `AccessKeyIdSource` / `SecretAccessKeySource` — AKIA key pair only.
+2. `AccessKeyIdSource` / `SecretAccessKeySource` — AKIA key pair; or
+   `Login` when the user asks to sign in with `aws login` (read "Signing
+   in with `aws login`" below first).
 3. `ExpectedAccountId` = `<account-id>` — required.
 4. `DefaultRegion` = the region where the app and DB live.
 5. `DataMountPoints` = `@(@{ Host = "$env:USERPROFILE\aws-incident-cases\<account-id>"; Container = "/cases" })`
@@ -73,6 +75,29 @@ permissions show up as `denied` gaps.
 
 > The investigator's own API calls are recorded in CloudTrail. The analyzer
 > excludes them by ARN, and `commands.log` documents each one.
+
+### Signing in with `aws login` (instead of a key)
+
+Only when the user asks for it. Run `aws-cli-connect`'s `connect.ps1` with
+`-Login` (`connect.sh --login`) and no key parameter, on every call. When
+a sign-in is needed the script stops with `LOGIN REQUIRED:` and a `docker
+exec -it awsincident-<account> aws login --remote` command: ask the user
+to run it in their own terminal, then run the script again. Never ask for
+the code in the chat. The session ends after at most 12 hours.
+
+Tell the user these two things **before** they sign in, and let them
+decide between a key and a login:
+
+- **The identity that signs in is excluded from the analysis.** The
+  analyzer drops every event of the investigator's ARN, so the attacker's
+  activity is hidden if they used that same identity. Sign in with an
+  identity made for the investigation, never with a user or role that
+  could be part of the incident, and never with root. After `scope`, show
+  the user `investigator_arn` from `sources.json`.
+- **The session has that person's permissions**, usually more than
+  `ReadOnlyAccess`. The collector's allow-list still blocks every write
+  and every secret read; the deny policy recommended above cannot be
+  attached to a console session the way it is to a dedicated key.
 
 ## Files shipped with this skill
 
@@ -148,7 +173,7 @@ $C = "/cases/$CaseId"                    # same folder inside the container
 New-Item -ItemType Directory $CaseDir -Force | Out-Null
 $DataMountPoints = @(@{ Host = $CasesRoot; Container = "/cases" })
 # ...run aws-cli-connect Step 1 verbatim, or its scripts\connect.ps1 with
-# -Container/-Region/-ExpectedAccount, the key parameters and -Mount "${CasesRoot}:/cases".
+# -Container/-Region/-ExpectedAccount, the key parameters (or -Login) and -Mount "${CasesRoot}:/cases".
 # Then write $CaseDir\case.json (UTF-8).
 $Skill = "$env:USERPROFILE\.claude\skills\aws-security-incident"   # adjust if the skill is installed elsewhere
 docker exec $ContainerName mkdir -p /opt/ir
@@ -294,8 +319,8 @@ other account's folder):
 
 ### AWS Organization (N member accounts)
 
-Same model, scaled: **one AKIA key + container + case folder per account**
-(Layer 1 stays AKIA-only; no AssumeRole between accounts). Typical case set:
+Same model, scaled: **one AKIA key (or one `aws login`) + container + case
+folder per account** (no AssumeRole between accounts). Typical case set:
 
 | Case | Account | case.json highlights | Why |
 |---|---|---|---|
@@ -368,6 +393,7 @@ bash "$HOME/.claude/skills/aws-cli-connect/scripts/connect.sh" \
   --container "$CONTAINER" --region "$REGION" --expected-account "$ACCOUNT" \
   --key-id-env <VAR_WITH_KEY_ID> --secret-env <VAR_WITH_SECRET> \
   --mount "$CASES_ROOT:/cases" --packages python3
+# or --login instead of the two key options (see "Signing in with `aws login`").
 # Then write "$CASE_DIR/case.json" (UTF-8).
 docker exec "$CONTAINER" mkdir -p /opt/ir
 docker cp "$SKILL/scripts/ir_collect.py" "$CONTAINER:/opt/ir/"
@@ -417,7 +443,8 @@ docker run --rm --entrypoint sh \
 
 ## Contract for higher layers / callers
 
-1. `ExpectedAccountId`, `AccessKeyIdSource`, `SecretAccessKeySource` (AKIA only).
+1. `ExpectedAccountId`, and `AccessKeyIdSource` + `SecretAccessKeySource`
+   (AKIA only) or `Login`.
 2. `case.json` with at least `region`, `start`, `end`, and `instances` and/or
    `rds`/`db_instances_ec2` (cross-account: one side may be empty, plus `linked`).
 3. A persistent `CaseDir`. The skill never deletes it and never modifies AWS.
