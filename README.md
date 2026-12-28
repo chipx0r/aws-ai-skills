@@ -91,8 +91,10 @@ not hard-code an account, a key or a container name. You, or a small
 - Creates or reuses an `amazon/aws-cli` daemon container (entrypoint
   overridden to `sleep infinity`) and runs commands in it with
   `docker exec`.
-- Authenticates once per container with **one** method only: a long-term
-  IAM user access key (`AKIA...`) and its secret. Temporary STS keys
+- Authenticates once per container with one of two methods: a long-term
+  IAM user access key (`AKIA...`) and its secret (the default), or an
+  interactive `aws login --remote` (short-term credentials, up to 12
+  hours; you sign in in your own terminal). Temporary STS keys
   (`ASIA...`), SSO, assumed roles and mounting the host's `~/.aws` are
   rejected on purpose.
 - Writes the key pair to the container's `~/.aws/credentials` (mode
@@ -119,7 +121,9 @@ not hard-code an account, a key or a container name. You, or a small
   to read a CSV or a credentials file).
 - An IAM user access key and its secret, in one of these places:
   environment variables, the CSV file the AWS console downloads, or an
-  AWS-style credentials file with one section per account.
+  AWS-style credentials file with one section per account. Or, with
+  `aws login`, an IAM identity with the `SignInLocalDevelopmentAccess`
+  managed policy (not available in the GovCloud and China regions).
 
 ### Use
 
@@ -137,7 +141,7 @@ The skill needs:
 | Input | Required | Meaning |
 |---|---|---|
 | `ContainerName` | yes | Daemon container name, unique per client or account |
-| `AccessKeyIdSource`, `SecretAccessKeySource` | yes | PowerShell script blocks that return the key ID and the secret without printing them |
+| `AccessKeyIdSource`, `SecretAccessKeySource` | yes, unless `Login` | PowerShell script blocks that return the key ID and the secret without printing them |
 | `DefaultRegion` | yes | Region written to the container's config; any command can override it with `--region` |
 | `ExpectedAccountId` | no, recommended | 12-digit account ID the key must belong to |
 | `DataMountPoints` | no | Host/container folder pairs for input and output files |
@@ -152,6 +156,7 @@ take the same inputs as parameters:
 | Key from environment variables (their **names**) | `-KeyIdEnv`, `-SecretEnv` | `--key-id-env`, `--secret-env` |
 | Key from the console's CSV | `-Csv` | `--csv` |
 | Key from a credentials file, one section | `-CredentialsFile`, `-ProfileName` | `--credentials-file`, `--profile` |
+| Sign in with `aws login --remote` instead of a key | `-Login` | `--login` |
 | Default region | `-Region` | `--region` |
 | Expected account | `-ExpectedAccount` | `--expected-account` |
 | Bind mount `HOST_DIR:CONTAINER_DIR`, repeatable | `-Mount` | `--mount` |

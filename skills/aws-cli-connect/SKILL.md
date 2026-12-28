@@ -3,15 +3,18 @@ name: aws-cli-connect
 description: >
   Layer 1 base skill: generic mechanics for a long-running `amazon/aws-cli`
   Docker daemon container (`sleep infinity`, reused across calls) that runs
-  any `aws` command against any account. ONLY auth: IAM access key (AKIA) +
-  secret, written once to the container's ~/.aws/credentials via stdin
-  (never args, never -e, never printed). No SSO, host profiles, STS tokens
-  or roles. Handles create/reuse, identity check, docker exec and an
-  optional concurrency semaphore. Ships scripts/connect.ps1 (Windows) and
-  scripts/connect.sh (Linux/bash). Layer 2 skills delegate here. Trigger for
-  "spin up an AWS docker connector", "aws cli daemon container", or
-  "connect to AWS with an access key and secret".
-argument-hint: "[ContainerName, AccessKeyIdSource, SecretAccessKeySource, DefaultRegion, optional ExpectedAccountId, optional DataMountPoints]"
+  any `aws` command against any account. Two auth methods, one per
+  container: an IAM access key (AKIA) + secret, written once to the
+  container's ~/.aws/credentials via stdin (never args, never -e, never
+  printed), or an interactive `aws login --remote` (short-term credentials,
+  no key to store). No SSO, host profiles, STS tokens or roles. Handles
+  create/reuse, identity check, docker exec and an optional concurrency
+  semaphore. Ships scripts/connect.ps1 (Windows) and scripts/connect.sh
+  (Linux/bash). Layer 2 skills delegate here. Trigger for "spin up an AWS
+  docker connector", "aws cli daemon container", "connect to AWS with an
+  access key and secret", or "connect to AWS with aws login / my console
+  user instead of an access key".
+argument-hint: "[ContainerName, AccessKeyIdSource + SecretAccessKeySource or Login, DefaultRegion, optional ExpectedAccountId, optional DataMountPoints]"
 license: MIT
 ---
 
@@ -30,7 +33,8 @@ client/account) always supply:
 3. `SecretAccessKeySource` — PowerShell scriptblock yielding the Secret
    Access Key, without printing it (e.g. `{ $env:CLIENTX_AWS_SECRET_ACCESS_KEY }`
    or `{ (Import-Csv $env:CLIENTX_AWS_KEYS_CSV).'Secret access key' }` for
-   the CSV the AWS console downloads).
+   the CSV the AWS console downloads). Instead of 2 and 3, the caller can
+   ask for `Login` (see "Signing in with `aws login`" below).
 4. `DefaultRegion` — e.g. `us-east-1`. Written to `~/.aws/config`; any
    command can still override it with `--region`.
 5. `ExpectedAccountId` — optional but strongly recommended 12-digit account
@@ -38,22 +42,66 @@ client/account) always supply:
 6. `DataMountPoints` — optional array of `{Host, Container}` bind-mount
    pairs for scratch/input/output files.
 
-## Auth policy — access key + secret ONLY
+## Auth policy — access key + secret (default) or `aws login`
 
-This layer deliberately supports **one** auth method: a long-term IAM user
-access key (`AKIA` + 16 chars) and its secret. Reject anything else and
-stop to ask the caller:
+This layer supports **two** auth methods. The caller picks one; never
+pick for them or fall back from one to the other:
+
+- **Access key (default):** a long-term IAM user access key (`AKIA` + 16
+  chars) and its secret. Works unattended.
+- **Login:** `aws login --remote` inside the container. No key to store,
+  but a person must sign in. See the next section.
+
+Reject anything else and stop to ask the caller:
 
 - `ASIA...` keys (temporary STS credentials needing `AWS_SESSION_TOKEN`) —
   not supported.
-- AWS SSO / IAM Identity Center, `aws configure sso`, `aws login`, assumed
-  roles via `role_arn`/`source_profile`, credential_process, web identity,
-  or mounting the host's `~/.aws` directory — not supported.
+- AWS SSO / IAM Identity Center, `aws configure sso`, assumed roles via
+  `role_arn`/`source_profile`, credential_process, web identity, or
+  mounting the host's `~/.aws` directory — not supported.
 - Missing key id or secret — never guess or fall back to another source.
 
-**Isolation rule:** the container bakes in exactly one identity. Never
-reuse the same `ContainerName` (or its host mount dirs / lock dir) across
-different clients or AWS accounts.
+**Isolation rule:** the container bakes in exactly one identity and one
+method. Never reuse the same `ContainerName` (or its host mount dirs / lock
+dir) across different clients or AWS accounts, or across the two methods:
+the scripts refuse a login on a container that holds a key, and a key on a
+container that was signed in.
+
+## Signing in with `aws login` (optional method)
+
+Use it only when the caller asks for it ("use aws login", "sign in with my
+console user", "I don't want to create an access key"). Run the script
+with `-Login` (`--login` in bash) and no key source; do not assemble the
+step by hand (`$Connect` is the script path, as in the script sections
+below).
+
+```powershell
+& $Connect -Container "<name>" -Region "<region>" -ExpectedAccount "<12 digits>" -Login
+```
+
+What to expect, and why:
+
+- **A person must sign in.** `aws login --remote` prints a URL and waits
+  for the code the browser shows. The agent's shell has no terminal, so
+  the script stops with `LOGIN REQUIRED:` and the exact command. Ask the
+  user to run that command in their own terminal
+  (`docker exec -it <ContainerName> aws login --remote`), then run the
+  script again: it finds the session and continues. Never ask the user to
+  paste the code or the URL into the chat.
+- **The session ends after at most 12 hours.** The script checks it on
+  every call; when it has expired you get `LOGIN REQUIRED:` again. Ask
+  the user to sign in again; do not retry in a loop. `-Rotate` forces a
+  new sign-in.
+- **The session has the permissions of the person who signed in**, often
+  far more than a read-only key (it can be an administrator or the root
+  user). Show the `identity:` line to the user before running anything
+  else, and keep the read-only rule of this skill and of the Layer 2 skill.
+- **Requirements:** the IAM identity needs the
+  `SignInLocalDevelopmentAccess` managed policy (root does not). It is not
+  available in the AWS GovCloud (US) or China regions: use an access key
+  there.
+- The session lives only inside the container and is discarded with it,
+  like the key.
 
 ## Why the entrypoint must be overridden
 
@@ -264,7 +312,9 @@ FILE -ProfileName NAME` (INI file, one section per account; a section with
 `aws_session_token` and the host's `~\.aws\credentials` are refused).
 `-Mount` is repeatable (`"HOST_DIR:CONTAINER_DIR"`), `-Packages "jq
 findutils"` installs rpm packages inside the container if missing, and
-`-Rotate` rewrites the key of an existing container. It needs no Python.
+`-Rotate` rewrites the key of an existing container. `-Login` replaces
+the key source with `aws login --remote` (see "Signing in with `aws
+login`"). It needs no Python.
 Unlike `connect.sh`, it does not check the file permissions of
 `-CredentialsFile`: keep that file readable only by the user.
 
@@ -280,6 +330,7 @@ contract) applies unchanged, with `docker exec "$CONTAINER" …` in bash.
 |---|---|
 | `ContainerName` | `--container NAME` |
 | `AccessKeyIdSource` / `SecretAccessKeySource` | `--key-id-env VAR --secret-env VAR` (the **names** of env vars), or `--csv FILE` (the console's `accessKeys.csv`), or `--credentials-file FILE --profile NAME` |
+| `Login` (`-Login`) | `--login`, with no key source |
 | `DefaultRegion` | `--region REGION` |
 | `ExpectedAccountId` | `--expected-account ID` |
 | `DataMountPoints` | `--mount HOST_DIR:CONTAINER_DIR` (repeatable; host dir created with mode `700`) |
@@ -339,9 +390,12 @@ exec {slot_fd}>&-     # releases the lock
 
 ## Safety rules
 
-- Access Key ID + Secret Access Key is the **only** accepted auth method.
-  Reject `ASIA`/session-token credentials, SSO, role assumption, and
-  mounting the host's `~/.aws` — stop and ask instead.
+- Access Key ID + Secret Access Key, or `aws login --remote` when the
+  caller asks for it, are the only accepted auth methods. Reject
+  `ASIA`/session-token credentials, SSO, role assumption, and mounting the
+  host's `~/.aws` — stop and ask instead.
+- With `aws login`, the user signs in in their own terminal. Never ask for
+  the authorization code, the URL or a password in the chat.
 - Never pass the secret via `docker run -e`, `docker exec -e`,
   `aws configure set aws_secret_access_key`, or any command-line argument —
   only via stdin into `~/.aws/credentials` as in Step 1.
@@ -371,7 +425,8 @@ exec {slot_fd}>&-     # releases the lock
 Any skill that delegates here must supply:
 1. `ContainerName` — unique daemon container name for this client/account.
 2. `AccessKeyIdSource` and `SecretAccessKeySource` — scriptblocks yielding
-   a long-term `AKIA...` key id and its secret, without printing either.
+   a long-term `AKIA...` key id and its secret, without printing either;
+   or `Login`, when the user chose `aws login`.
 3. `DefaultRegion`.
 4. `ExpectedAccountId` — optional (recommended) 12-digit account id guard.
 5. `DataMountPoints` — optional array of `{Host, Container}` bind-mount

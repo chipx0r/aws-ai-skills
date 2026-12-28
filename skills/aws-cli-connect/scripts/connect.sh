@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # aws-cli-connect — Step 1 for Linux (bash): ensure a long-running
 # amazon/aws-cli daemon container exists, is authenticated with ONE long-term
-# IAM access key (AKIA + secret) and points at the expected account.
+# IAM access key (AKIA + secret), or with `aws login --remote` (--login), and
+# points at the expected account.
 # Idempotent: cheap when the container is already up and authenticated.
 #
 # Usage:
@@ -10,6 +11,8 @@
 #               --credentials-file FILE --profile NAME)
 #              [--mount HOST_DIR:CONTAINER_DIR]... [--packages "jq findutils"]
 #              [--rotate]
+#   connect.sh --container NAME --region REGION [--expected-account ID] --login
+#              [--mount ...] [--packages ...] [--rotate]
 #
 #   --key-id-env/--secret-env  NAMES of env vars holding the key id / secret
 #                              (the values are never passed as arguments).
@@ -25,6 +28,12 @@
 #                              (dnf/yum) if missing; never touches the host.
 #   --rotate                   rewrite the credentials of an existing container
 #                              (same account only; identity is re-checked).
+#                              With --login: sign in again.
+#   --login                    instead of an access key, sign in with
+#                              `aws login --remote` inside the container
+#                              (short-term credentials, up to 12 hours). The
+#                              user opens a URL and pastes a code, so a sign-in
+#                              needs the user's own terminal.
 #
 # Output: one line "identity: <arn>" on success. Exit 1 on any failure.
 # The secret goes into the container via stdin (printf is a bash builtin, so
@@ -35,7 +44,7 @@ set -euo pipefail
 
 die() { echo "aws-cli-connect: ERROR: $*" >&2; exit 1; }
 
-CONTAINER="" REGION="" EXPECTED="" KEY_ENV="" SECRET_ENV="" CSV="" CRED_FILE="" PROFILE="" PACKAGES="" ROTATE=0
+CONTAINER="" REGION="" EXPECTED="" KEY_ENV="" SECRET_ENV="" CSV="" CRED_FILE="" PROFILE="" PACKAGES="" ROTATE=0 LOGIN=0
 MOUNTS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,7 +59,8 @@ while [ $# -gt 0 ]; do
     --mount)            MOUNTS+=("$2"); shift 2 ;;
     --packages)         PACKAGES="$2"; shift 2 ;;
     --rotate)           ROTATE=1; shift ;;
-    -h|--help)          sed -n 2,33p "$0"; exit 0 ;;
+    --login)            LOGIN=1; shift ;;
+    -h|--help)          sed -n 2,42p "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -64,6 +74,7 @@ n_src=0
 [ -n "$KEY_ENV$SECRET_ENV" ] && n_src=$((n_src + 1))
 [ -n "$CRED_FILE$PROFILE" ] && n_src=$((n_src + 1))
 [ "$n_src" -le 1 ] || die "give only one key source: --csv, --key-id-env/--secret-env or --credentials-file/--profile"
+[ "$LOGIN" -eq 0 ] || [ "$n_src" -eq 0 ] || die "--login cannot be combined with a key source"
 if [ -n "$CRED_FILE$PROFILE" ]; then
   [ -n "$CRED_FILE" ] && [ -n "$PROFILE" ] || die "--credentials-file and --profile go together"
   [[ "$PROFILE" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "--profile has invalid characters"
@@ -90,8 +101,24 @@ if ! state=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null); t
 elif [ "$state" = false ]; then
   docker start "$CONTAINER" >/dev/null
 fi
-if [ "$need_auth" -eq 0 ] && ! docker exec "$CONTAINER" sh -c 'test -s ~/.aws/credentials'; then
-  need_auth=1
+has_key=0
+docker exec "$CONTAINER" sh -c 'test -s ~/.aws/credentials' && has_key=1
+if [ "$LOGIN" -eq 1 ]; then
+  # One method per container: a key in ~/.aws/credentials would win over the login session.
+  [ "$has_key" -eq 0 ] || die "container $CONTAINER already holds an access key; use another container name for --login"
+  docker exec "$CONTAINER" sh -c "mkdir -p ~/.aws && touch ~/.aws/.login-mode && aws configure set region '$REGION' && aws configure set output json"
+  # get-caller-identity fails when the session expired (12 h).
+  if [ "$need_auth" -eq 1 ] || ! docker exec "$CONTAINER" aws sts get-caller-identity >/dev/null 2>&1; then
+    # The user pastes the code from the browser: it needs a real terminal.
+    [ -t 0 ] && [ -t 1 ] ||
+      die "LOGIN REQUIRED: the user must run this in their own terminal, then run this script again: docker exec -it $CONTAINER aws login --remote"
+    docker exec -it "$CONTAINER" aws login --remote || die "aws login failed in $CONTAINER"
+  fi
+  need_auth=0
+else
+  ! docker exec "$CONTAINER" sh -c 'test -e ~/.aws/.login-mode' ||
+    die "container $CONTAINER was signed in with --login; use another container name for an access key"
+  [ "$has_key" -eq 1 ] || need_auth=1
 fi
 
 if [ "$need_auth" -eq 1 ]; then
@@ -134,8 +161,10 @@ print(",".join([s.get("aws_access_key_id", "").strip(), s.get("aws_secret_access
 fi
 
 # Identity (Arn/Account are not secrets). get-caller-identity needs no IAM permission.
-acct=$(docker exec "$CONTAINER" aws sts get-caller-identity --query Account --output text) ||
+if ! acct=$(docker exec "$CONTAINER" aws sts get-caller-identity --query Account --output text); then
+  [ "$LOGIN" -eq 0 ] || die "AWS rejected the login session (the IAM identity needs the SignInLocalDevelopmentAccess policy; run again with --rotate to sign in again)"
   die "AWS rejected the credentials (InvalidClientTokenId = unknown/inactive key; SignatureDoesNotMatch = wrong secret)"
+fi
 if [ -n "$EXPECTED" ] && [ "$acct" != "$EXPECTED" ]; then
   die "container $CONTAINER is authenticated to account $acct, expected $EXPECTED. Refusing to continue."
 fi

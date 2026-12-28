@@ -2,7 +2,8 @@
 .SYNOPSIS
 aws-cli-connect - Step 1 for Windows (PowerShell 5.1 and 7): ensure a
 long-running amazon/aws-cli daemon container exists, is authenticated with ONE
-long-term IAM access key (AKIA + secret) and points at the expected account.
+long-term IAM access key (AKIA + secret), or with `aws login --remote`
+(-Login), and points at the expected account.
 Idempotent: cheap when the container is already up and authenticated.
 
 .DESCRIPTION
@@ -35,7 +36,13 @@ Only applied when the container is created.
 .PARAMETER Packages
 rpm packages to install INSIDE the container if missing, e.g. "jq findutils".
 .PARAMETER Rotate
-Rewrite the credentials of an existing container (same account only).
+Rewrite the credentials of an existing container (same account only). With
+-Login: sign in again.
+.PARAMETER Login
+Instead of an access key, sign in with `aws login --remote` inside the
+container (short-term credentials, valid up to 12 hours). Interactive: the
+user opens a URL and pastes a code, so the script must run in the user's own
+terminal when a sign-in is needed. Cannot be combined with a key source.
 
 .EXAMPLE
 .\connect.ps1 -Container awsaudit-123456789012 -Region us-east-1 -ExpectedAccount 123456789012 -KeyIdEnv CLIENTX_AWS_ACCESS_KEY_ID -SecretEnv CLIENTX_AWS_SECRET_ACCESS_KEY -Mount "$env:TEMP\clientx-aws-data:/data"
@@ -52,7 +59,8 @@ param(
     [string]$ProfileName,
     [string[]]$Mount = @(),
     [string]$Packages = '',
-    [switch]$Rotate
+    [switch]$Rotate,
+    [switch]$Login
 )
 
 function Die([string]$Message) {
@@ -70,6 +78,7 @@ if ($Csv) { $sources++ }
 if ($KeyIdEnv -or $SecretEnv) { $sources++ }
 if ($CredentialsFile -or $ProfileName) { $sources++ }
 if ($sources -gt 1) { Die "give only one key source: -Csv, -KeyIdEnv/-SecretEnv or -CredentialsFile/-ProfileName" }
+if ($Login -and $sources -gt 0) { Die "-Login cannot be combined with a key source" }
 if ($CredentialsFile -or $ProfileName) {
     if (-not ($CredentialsFile -and $ProfileName)) { Die "-CredentialsFile and -ProfileName go together" }
     if ($ProfileName -cnotmatch '^[A-Za-z0-9_.@-]+$') { Die "-ProfileName has invalid characters" }
@@ -101,9 +110,30 @@ if ($LASTEXITCODE -ne 0) {
 } elseif ("$state".Trim() -eq 'false') {
     docker start $Container | Out-Null
 }
-if (-not $needAuth) {
-    docker exec $Container sh -c 'test -s ~/.aws/credentials'
-    if ($LASTEXITCODE -ne 0) { $needAuth = $true }
+docker exec $Container sh -c 'test -s ~/.aws/credentials'
+$hasKey = ($LASTEXITCODE -eq 0)
+if ($Login) {
+    # One method per container: a key in ~/.aws/credentials would win over the login session.
+    if ($hasKey) { Die "container $Container already holds an access key; use another container name for -Login" }
+    docker exec $Container sh -c "mkdir -p ~/.aws && touch ~/.aws/.login-mode && aws configure set region $Region && aws configure set output json"
+    if ($LASTEXITCODE -ne 0) { Die "could not set the region in $Container" }
+    if (-not $needAuth) {
+        docker exec $Container aws sts get-caller-identity *> $null   # fails when the session expired (12 h)
+        $needAuth = ($LASTEXITCODE -ne 0)
+    }
+    if ($needAuth) {
+        # The user pastes the code from the browser: it needs a real terminal.
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+            Die "LOGIN REQUIRED: the user must run this in their own terminal, then run this script again: docker exec -it $Container aws login --remote"
+        }
+        docker exec -it $Container aws login --remote
+        if ($LASTEXITCODE -ne 0) { Die "aws login failed in $Container" }
+        $needAuth = $false
+    }
+} else {
+    docker exec $Container sh -c 'test -e ~/.aws/.login-mode'
+    if ($LASTEXITCODE -eq 0) { Die "container $Container was signed in with -Login; use another container name for an access key" }
+    if (-not $hasKey) { $needAuth = $true }
 }
 
 if ($needAuth) {
@@ -172,6 +202,7 @@ if ($needAuth) {
 # Identity (Arn/Account are not secrets). get-caller-identity needs no IAM permission.
 $acct = docker exec $Container aws sts get-caller-identity --query Account --output text
 if ($LASTEXITCODE -ne 0) {
+    if ($Login) { Die "AWS rejected the login session (the IAM identity needs the SignInLocalDevelopmentAccess policy; run again with -Rotate to sign in again)" }
     Die "AWS rejected the credentials (InvalidClientTokenId = unknown/inactive key; SignatureDoesNotMatch = wrong secret)"
 }
 $acct = "$acct".Trim()
